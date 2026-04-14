@@ -1,0 +1,181 @@
+#!/bin/bash
+
+# -----------------------------
+# Step 0: Ensure USB drive is mounted
+# -----------------------------
+if [ ! -d /mnt/d/DCIM ]; then
+    echo "Attempting to mount D: drive to /mnt/d..."
+    sudo mkdir -p /mnt/d
+    sudo mount -t drvfs D: /mnt/d
+
+    if [ ! -d /mnt/d/DCIM ]; then
+        echo "Failed to mount D: or no DCIM folder found."
+        echo "Please ensure the SD card is inserted and mounted in Windows."
+        exit 1
+    else
+        echo "Mounted D: to /mnt/d successfully."
+    fi
+fi
+
+# -----------------------------
+# Step 1: Detect camera SD card
+# -----------------------------
+CANDIDATES=()
+
+for d in /mnt/*; do
+    [ -d "$d" ] || continue
+
+    # Check for DCIM folder (camera signature)
+    if [ -d "$d/DCIM" ]; then
+        # Check for at least one image file
+        if find "$d/DCIM" -type f \( -iname "*.RAF" -o -iname "*.JPG" \) | head -n 1 | grep -q .; then
+            CANDIDATES+=("$d")
+        fi
+    fi
+done
+
+if [ ${#CANDIDATES[@]} -eq 0 ]; then
+    echo "No camera SD card detected."
+    exit 1
+fi
+
+if [ ${#CANDIDATES[@]} -eq 1 ]; then
+    USB_PATH="${CANDIDATES[0]}"
+else
+    echo "Multiple possible camera cards found:"
+    for i in "${!CANDIDATES[@]}"; do
+        echo "$i) ${CANDIDATES[$i]}"
+    done
+    read -p "Select one: " SEL
+    USB_PATH="${CANDIDATES[$SEL]}"
+fi
+
+echo "Using USB path: $USB_PATH"
+
+# -----------------------------
+# Step 2: Date input
+# -----------------------------
+TODAY=$(date +%Y-%m-%d)
+
+read -p "Enter date (YYYY-MM-DD) [default: $TODAY]: " DATE
+DATE=${DATE:-$TODAY}
+
+# Validate date
+if ! date -d "$DATE" >/dev/null 2>&1; then
+    echo "Invalid date format."
+    exit 1
+fi
+
+echo "Using date: $DATE"
+
+# -----------------------------
+# Step 3: Destination selection
+# -----------------------------
+DEFAULT_DEST="/mnt/c/Users/altera/Desktop/altera/photography/2026"
+
+read -p "Destination? [Enter=default | cwd=current dir | or type path]: " DEST_INPUT
+
+if [ -z "$DEST_INPUT" ]; then
+    DEST="$DEFAULT_DEST"
+elif [ "$DEST_INPUT" = "cwd" ]; then
+    DEST="$(pwd)"
+else
+    DEST="$DEST_INPUT"
+fi
+
+mkdir -p "$DEST"
+echo "Using destination: $DEST"
+
+# -----------------------------
+# Step 4: Folder structure
+# -----------------------------
+read -p "Enter folder name suffix: " NAME_SUFFIX
+
+BASE_FOLDER="$DEST/${DATE//-/_}_$NAME_SUFFIX"
+ORIGINALS_FOLDER="$BASE_FOLDER/originals"
+RAW_FOLDER="$ORIGINALS_FOLDER/raw"
+JPEG_FOLDER="$ORIGINALS_FOLDER/jpeg"
+
+mkdir -p "$RAW_FOLDER"
+
+echo "Created folder structure at: $BASE_FOLDER"
+
+# -----------------------------
+# Step 5: Count matching files
+# -----------------------------
+echo "Checking for files on date: $DATE"
+
+RAW_COUNT=$(find "$USB_PATH" -type f -iname "*.RAF" \
+    -newermt "$DATE" ! -newermt "$DATE +1 day" | wc -l)
+
+JPEG_COUNT=$(find "$USB_PATH" -type f -iname "*.JPG" \
+    -newermt "$DATE" ! -newermt "$DATE +1 day" | wc -l)
+
+TOTAL_COUNT=$((RAW_COUNT + JPEG_COUNT))
+
+if [ "$TOTAL_COUNT" -eq 0 ]; then
+    echo "No files found for date $DATE. Exiting."
+    exit 1
+fi
+
+echo "Found $RAW_COUNT RAW files and $JPEG_COUNT JPEG files."
+
+
+# -----------------------------
+# Step 6: Copy RAW files
+# -----------------------------
+
+if [ "$RAW_COUNT" -gt 0 ]; then
+    echo "Copying RAW files..."
+
+    # ---- single thread copy
+    find "$USB_PATH" -type f -iname "*.RAF" \
+        -newermt "$DATE" ! -newermt "$DATE +1 day" \
+        -exec cp {} "$RAW_FOLDER" \;
+
+    # # ---- multi thread copy
+    # find "$USB_PATH" -type f -iname "*.RAF" \
+    #     -newermt "$DATE" ! -newermt "$DATE +1 day" -print0 | \
+    #     xargs -0 -I {} -P 4 cp {} "$RAW_FOLDER"
+fi
+
+
+# -----------------------------
+# Step 7: Copy JPEG files
+# -----------------------------
+
+# if [ "$JPEG_COUNT" -gt 0 ]; then
+#     echo "Copying JPEG files..."
+#     mkdir -p "$JPEG_FOLDER"
+
+#     # ---- single thread copy
+#     # find "$USB_PATH" -type f -iname "*.JPG" \
+#     #     -newermt "$DATE" ! -newermt "$DATE +1 day" \
+#     #     -exec cp {} "$JPEG_FOLDER" \;
+
+#     # ---- multi thread copy
+#     find "$USB_PATH" -type f -iname "*.JPG" \
+#         -newermt "$DATE" ! -newermt "$DATE +1 day" -print0 | \
+#         xargs -0 -I {} -P 4 cp {} "$JPEG_FOLDER"
+
+# else
+#     echo "No JPEG files to copy."
+# fi
+
+
+# -----------------------------
+# Step 8: Eject / unmount SD card
+# -----------------------------
+echo "Ejecting SD card..."
+sudo umount /mnt/d
+
+if [ $? -eq 0 ]; then
+    echo "SD card successfully ejected."
+else
+    echo "Failed to eject SD card. You may need to eject manually from Windows."
+fi
+
+# -----------------------------
+# Done
+# -----------------------------
+echo "All files copied to: $BASE_FOLDER"
